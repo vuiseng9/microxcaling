@@ -180,6 +180,8 @@ def _quantize_mx(
     round="nearest",
     flush_fp32_subnorms=False,
     custom_cuda=False,
+    expand_and_reshape=False,
+    return_quantized=False
 ):
     """Function used for MX* quantization
     """
@@ -236,6 +238,7 @@ def _quantize_mx(
     shared_exp_axes = [x + 1 for x in axes] if block_size > 0 else axes
 
     if custom_cuda:
+        assert return_quantized is False, "return_quantized not supported with custom CUDA"
         # Custom CUDA code only supports a single axis
         if shared_exp_axes is None:
             axis = 0
@@ -282,19 +285,35 @@ def _quantize_mx(
         shared_exp[shared_exp > scale_emax] = float("NaN")
         shared_exp[shared_exp < -scale_emax] = -scale_emax
 
-        A = A / (2**shared_exp)
+        Aq = A / (2**shared_exp)
 
-        A = _quantize_elemwise_core(
-                A, mbits, ebits, max_norm, round=round,
+        Aq = _quantize_elemwise_core(
+                Aq, mbits, ebits, max_norm, round=round,
                 allow_denorm=True, saturate_normals=True,
                 custom_cuda=custom_cuda)
 
-        A = A * (2**shared_exp)
+        A = Aq * (2**shared_exp)
 
     # Undo tile reshaping
     if block_size:
-        A = _undo_reshape_to_blocks(A, padded_shape, orig_shape, axes)
-
+        if return_quantized is False:
+            if expand_and_reshape is True:
+                raise NotImplementedError("expand_and_reshape=True not implemented yet for return_quantized=False")
+                for axis in reversed(axes):
+                    A = torch.squeeze(A, dim=axis + 1)
+            else:
+                A = _undo_reshape_to_blocks(A, padded_shape, orig_shape, axes)
+        else:
+            if expand_and_reshape is True:
+                for axis in reversed(axes):
+                # Remove extra dimension
+                    Aq = torch.squeeze(Aq, dim=axis + 1)
+                    shared_exp = torch.squeeze(shared_exp, dim=axis + 1)
+            else:
+                assert expand_and_reshape is True, "expand_and_reshape must be True to with return_quantized"
+            
+    if return_quantized:
+        return Aq, shared_exp
     return A
 
 
@@ -306,6 +325,7 @@ def quantize_mx_op(
     axes=None,
     round="nearest",
     expand_and_reshape=False,
+    return_quantized=False,
 ):
     mx_assert_test(mx_specs)
 
@@ -328,4 +348,6 @@ def quantize_mx_op(
             axes=axes, round=round,
             shared_exp_method=mx_specs["shared_exp_method"],
             flush_fp32_subnorms=mx_specs["mx_flush_fp32_subnorms"],
-            custom_cuda=mx_specs["custom_cuda"])
+            custom_cuda=mx_specs["custom_cuda"],
+            expand_and_reshape=expand_and_reshape,
+            return_quantized=return_quantized)
